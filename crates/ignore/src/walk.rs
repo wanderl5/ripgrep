@@ -5,7 +5,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use {
@@ -20,6 +20,7 @@ use crate::{
     gitignore::GitignoreBuilder,
     overrides::Override,
     types::Types,
+    FilterKind, FilterStats,
 };
 
 /// A directory entry with a possible error attached.
@@ -504,6 +505,7 @@ pub struct WalkBuilder {
     /// that fails, then global gitignores are ignored (an error is logged).
     global_gitignores_relative_to:
         OnceLock<Result<PathBuf, Arc<std::io::Error>>>,
+    filter_stats_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -558,6 +560,7 @@ impl WalkBuilder {
             skip: None,
             filter: None,
             global_gitignores_relative_to: OnceLock::new(),
+            filter_stats_enabled: false,
         }
     }
 
@@ -614,6 +617,11 @@ impl WalkBuilder {
             max_filesize: self.max_filesize,
             skip: self.skip.clone(),
             filter: self.filter.clone(),
+            filter_stats: if self.filter_stats_enabled {
+                Some(FilterStats::new())
+            } else {
+                None
+            },
         }
     }
 
@@ -638,7 +646,28 @@ impl WalkBuilder {
             threads: self.threads,
             skip: self.skip.clone(),
             filter: self.filter.clone(),
+            filter_stats: if self.filter_stats_enabled {
+                Some(Arc::new(Mutex::new(FilterStats::new())))
+            } else {
+                None
+            },
         }
+    }
+
+    /// Enable collection of filter attribution statistics during traversal.
+    ///
+    /// When enabled, the iterator will track how many files were considered
+    /// and how many were excluded by each type of filter (glob overrides,
+    /// ignore files, type constraints, etc.).
+    ///
+    /// For `Walk` iterators, use `into_filter_stats()` to retrieve the
+    /// statistics after traversal.
+    ///
+    /// For `WalkParallel`, the statistics are collected per-thread and
+    /// must be merged manually.
+    pub fn filter_stats(&mut self, enable: bool) -> &mut WalkBuilder {
+        self.filter_stats_enabled = enable;
+        self
     }
 
     /// Add a file path to the iterator.
@@ -1042,6 +1071,7 @@ pub struct Walk {
     max_filesize: Option<u64>,
     skip: Option<Arc<Handle>>,
     filter: Option<Filter>,
+    filter_stats: Option<FilterStats>,
 }
 
 impl Walk {
@@ -1054,7 +1084,15 @@ impl Walk {
         WalkBuilder::new(path).build()
     }
 
-    fn skip_entry(&self, ent: &DirEntry) -> Result<bool, Error> {
+    /// Consume this iterator and return the filter statistics collected
+    /// during traversal.
+    ///
+    /// Returns `None` if filter statistics were not enabled.
+    pub fn into_filter_stats(self) -> Option<FilterStats> {
+        self.filter_stats
+    }
+
+    fn skip_entry(&mut self, ent: &DirEntry) -> Result<bool, Error> {
         if ent.depth() == 0 {
             return Ok(false);
         }
@@ -1067,9 +1105,18 @@ impl Walk {
         // when particular filesystem operations occurred. Users of this system
         // who ensured correct file-type filters were being used could still
         // get unnecessary file access resulting in large downloads.
-        if should_skip_entry(&self.ig, ent) {
+        
+        // Record candidate and check filter kind if stats are enabled
+        if let Some(ref mut stats) = self.filter_stats {
+            stats.add_candidate();
+            if let Some(kind) = filter_kind_for_entry(&self.ig, ent) {
+                stats.add_excluded(kind);
+                return Ok(true);
+            }
+        } else if should_skip_entry(&self.ig, ent) {
             return Ok(true);
         }
+        
         if let Some(ref stdout) = self.skip {
             if path_equals(ent, stdout)? {
                 return Ok(true);
@@ -1322,17 +1369,22 @@ pub struct WalkParallel {
     threads: usize,
     skip: Option<Arc<Handle>>,
     filter: Option<Filter>,
+    filter_stats: Option<Arc<Mutex<FilterStats>>>,
 }
 
 impl WalkParallel {
     /// Execute the parallel recursive directory iterator. `mkf` is called
     /// for each thread used for iteration. The function produced by `mkf`
     /// is then in turn called for each visited file path.
-    pub fn run<'s, F>(self, mkf: F)
+    ///
+    /// Returns the filter statistics collected during traversal, if
+    /// filter statistics were enabled.
+    pub fn run<'s, F>(self, mkf: F) -> Option<FilterStats>
     where
         F: FnMut() -> FnVisitor<'s>,
     {
-        self.visit(&mut FnBuilder { builder: mkf })
+        let mut builder = FnBuilder { builder: mkf };
+        self.visit(&mut builder)
     }
 
     /// Execute the parallel recursive directory iterator using a custom
@@ -1352,7 +1404,10 @@ impl WalkParallel {
     /// visitor runs on only one thread, this build-up can be done without
     /// synchronization. Then, once traversal is complete, all of the results
     /// can be merged together into a single data structure.
-    pub fn visit(mut self, builder: &mut dyn ParallelVisitorBuilder<'_>) {
+    ///
+    /// Returns the filter statistics collected during traversal, if
+    /// filter statistics were enabled.
+    pub fn visit(mut self, builder: &mut dyn ParallelVisitorBuilder<'_>) -> Option<FilterStats> {
         let threads = self.threads();
         let mut stack = vec![];
         {
@@ -1374,7 +1429,7 @@ impl WalkParallel {
                             Err(err) => {
                                 let err = Error::Io(err).with_path(path);
                                 if visitor.visit(Err(err)).is_quit() {
-                                    return;
+                                    return self.into_filter_stats();
                                 }
                                 continue;
                             }
@@ -1386,7 +1441,7 @@ impl WalkParallel {
                         }
                         Err(err) => {
                             if visitor.visit(Err(err)).is_quit() {
-                                return;
+                                return self.into_filter_stats();
                             }
                             continue;
                         }
@@ -1400,13 +1455,14 @@ impl WalkParallel {
             }
             // ... but there's no need to start workers if we don't need them.
             if stack.is_empty() {
-                return;
+                return self.into_filter_stats();
             }
         }
         // Create the workers and then wait for them to finish.
         let quit_now = Arc::new(AtomicBool::new(false));
         let active_workers = Arc::new(AtomicUsize::new(threads));
         let stacks = Stack::new_for_each_thread(threads, stack);
+        let filter_stats_clone = self.filter_stats.clone();
         std::thread::scope(|s| {
             let handles: Vec<_> = stacks
                 .into_iter()
@@ -1421,6 +1477,7 @@ impl WalkParallel {
                     follow_links: self.follow_links,
                     skip: self.skip.clone(),
                     filter: self.filter.clone(),
+                    filter_stats: filter_stats_clone.clone(),
                 })
                 .map(|worker| s.spawn(|| worker.run()))
                 .collect();
@@ -1428,6 +1485,20 @@ impl WalkParallel {
                 handle.join().unwrap();
             }
         });
+        self.into_filter_stats()
+    }
+
+    /// Consume this parallel iterator and return the filter statistics
+    /// collected during traversal.
+    ///
+    /// Returns `None` if filter statistics were not enabled.
+    pub fn into_filter_stats(self) -> Option<FilterStats> {
+        self.filter_stats.map(|arc| {
+            Arc::try_unwrap(arc)
+                .ok()
+                .and_then(|mutex| mutex.into_inner().ok())
+                .unwrap_or_default()
+        })
     }
 
     fn threads(&self) -> usize {
@@ -1620,6 +1691,8 @@ struct Worker<'s> {
     /// A predicate applied to dir entries. If true, the entry and all
     /// children will be skipped.
     filter: Option<Filter>,
+    /// Filter attribution statistics, if enabled.
+    filter_stats: Option<Arc<Mutex<FilterStats>>>,
 }
 
 impl<'s> Worker<'s> {
@@ -1766,7 +1839,18 @@ impl<'s> Worker<'s> {
         }
         // N.B. See analogous call in the single-threaded implementation about
         // why it's important for this to come before the checks below.
-        if should_skip_entry(ig, &dent) {
+        // Record candidate and check filter kind if stats are enabled
+        if let Some(ref stats) = self.filter_stats {
+            if let Ok(mut stats) = stats.lock() {
+                stats.add_candidate();
+                if let Some(kind) = filter_kind_for_entry(ig, &dent) {
+                    stats.add_excluded(kind);
+                    return WalkState::Continue;
+                }
+            } else if should_skip_entry(ig, &dent) {
+                return WalkState::Continue;
+            }
+        } else if should_skip_entry(ig, &dent) {
             return WalkState::Continue;
         }
         if let Some(ref stdout) = self.skip {
@@ -1936,17 +2020,24 @@ fn skip_filesize(
     }
 }
 
-fn should_skip_entry(ig: &Ignore, dent: &DirEntry) -> bool {
+fn filter_kind_for_entry(ig: &Ignore, dent: &DirEntry) -> Option<FilterKind> {
     let m = ig.matched_dir_entry(dent);
     if m.is_ignore() {
         log::debug!("ignoring {}: {:?}", dent.path().display(), m);
-        true
+        match m {
+            crate::Match::Ignore(im) => Some(im.filter_kind()),
+            _ => None,
+        }
     } else if m.is_whitelist() {
         log::debug!("whitelisting {}: {:?}", dent.path().display(), m);
-        false
+        None
     } else {
-        false
+        None
     }
+}
+
+fn should_skip_entry(ig: &Ignore, dent: &DirEntry) -> bool {
+    filter_kind_for_entry(ig, dent).is_some()
 }
 
 /// Returns a handle to stdout for filtering search.
