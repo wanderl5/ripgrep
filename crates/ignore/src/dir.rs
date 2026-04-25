@@ -64,6 +64,16 @@ impl<'a> IgnoreMatch<'a> {
     fn hidden() -> IgnoreMatch<'static> {
         IgnoreMatch(IgnoreMatchInner::Hidden)
     }
+
+    /// Get the filter kind that caused this match.
+    pub(crate) fn filter_kind(&self) -> crate::FilterKind {
+        match self.0 {
+            IgnoreMatchInner::Override(_) => crate::FilterKind::Override,
+            IgnoreMatchInner::Gitignore(_) => crate::FilterKind::Ignore,
+            IgnoreMatchInner::Types(_) => crate::FilterKind::Types,
+            IgnoreMatchInner::Hidden => crate::FilterKind::Hidden,
+        }
+    }
 }
 
 /// Options for the ignore matcher, shared between the matcher itself and the
