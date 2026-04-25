@@ -86,6 +86,8 @@ pub struct FilterStats {
     /// The number of files excluded by type constraints or other searchability
     /// filters (e.g., --type, --type-not, hidden files, binary detection).
     pub excluded_by_type: u64,
+    /// The number of files that passed all filters and entered the content search phase.
+    pub searched_files: u64,
 }
 
 impl FilterStats {
@@ -108,12 +110,18 @@ impl FilterStats {
         }
     }
 
+    /// Record a file that passed all filters and will be searched.
+    pub fn add_searched(&mut self) {
+        self.searched_files += 1;
+    }
+
     /// Merge another set of filter statistics into this one.
     pub fn merge(&mut self, other: &FilterStats) {
         self.candidates_total += other.candidates_total;
         self.excluded_by_glob += other.excluded_by_glob;
         self.excluded_by_ignore += other.excluded_by_ignore;
         self.excluded_by_type += other.excluded_by_type;
+        self.searched_files += other.searched_files;
     }
 }
 

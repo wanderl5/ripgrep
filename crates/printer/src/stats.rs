@@ -146,6 +146,13 @@ impl Stats {
     pub fn excluded_by_type(&self) -> u64 {
         self.filter_stats.as_ref().map_or(0, |s| s.excluded_by_type)
     }
+
+    /// The number of files that passed all filters and entered the content search phase.
+    ///
+    /// Returns `0` if filter statistics were not collected.
+    pub fn searched_files(&self) -> u64 {
+        self.filter_stats.as_ref().map_or(0, |s| s.searched_files)
+    }
 }
 
 impl Add for Stats {
@@ -214,7 +221,7 @@ impl serde::Serialize for Stats {
     ) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
-        let num_fields = if self.filter_stats.is_some() { 11 } else { 7 };
+        let num_fields = if self.filter_stats.is_some() { 12 } else { 7 };
         let mut state = s.serialize_struct("Stats", num_fields)?;
         state.serialize_field("elapsed", &self.elapsed)?;
         state.serialize_field("searches", &self.searches)?;
@@ -231,6 +238,7 @@ impl serde::Serialize for Stats {
             state.serialize_field("excluded_by_glob", &fs.excluded_by_glob)?;
             state.serialize_field("excluded_by_ignore", &fs.excluded_by_ignore)?;
             state.serialize_field("excluded_by_type", &fs.excluded_by_type)?;
+            state.serialize_field("searched_files", &fs.searched_files)?;
         }
         state.end()
     }

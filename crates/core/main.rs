@@ -499,6 +499,7 @@ fn print_stats<W: Write>(
 {excluded_by_glob} files excluded by glob rules
 {excluded_by_ignore} files excluded by ignore rules
 {excluded_by_type} files excluded by file type or searchability
+{searched_files} files entered content search phase
 {search_time:0.6} seconds spent searching
 {process_time:0.6} seconds total
 ",
@@ -512,6 +513,7 @@ fn print_stats<W: Write>(
                 excluded_by_glob = stats.excluded_by_glob(),
                 excluded_by_ignore = stats.excluded_by_ignore(),
                 excluded_by_type = stats.excluded_by_type(),
+                searched_files = stats.searched_files(),
                 search_time = stats.elapsed().as_secs_f64(),
                 process_time = elapsed.as_secs_f64(),
             )

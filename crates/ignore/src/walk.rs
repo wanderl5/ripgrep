@@ -1136,6 +1136,42 @@ impl Walk {
         }
         Ok(false)
     }
+
+    fn skip_file_root(&mut self, ent: &DirEntry) -> Result<bool, Error> {
+        if ent.is_dir() {
+            return Ok(false);
+        }
+        debug_assert_eq!(ent.depth(), 0);
+
+        if let Some(ref mut stats) = self.filter_stats {
+            stats.add_candidate();
+            if let Some(kind) = filter_kind_for_entry(&self.ig_root, ent) {
+                stats.add_excluded(kind);
+                return Ok(true);
+            }
+        } else if should_skip_entry(&self.ig_root, ent) {
+            return Ok(true);
+        }
+        
+        if let Some(ref stdout) = self.skip {
+            if path_equals(ent, stdout)? {
+                return Ok(true);
+            }
+        }
+        if self.max_filesize.is_some() {
+            return Ok(skip_filesize(
+                self.max_filesize.unwrap(),
+                ent.path(),
+                &ent.metadata().ok(),
+            ));
+        }
+        if let Some(Filter(filter)) = &self.filter {
+            if !filter(ent) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl Iterator for Walk {
@@ -1183,9 +1219,6 @@ impl Iterator for Walk {
                     };
                     if should_skip {
                         self.it.as_mut().unwrap().it.skip_current_dir();
-                        // Still need to push this on the stack because
-                        // we'll get a WalkEvent::Exit event for this dir.
-                        // We don't care if it errors though.
                         let (igtmp, _) = self.ig.add_child(ent.path());
                         self.ig = igtmp;
                         continue;
@@ -1197,12 +1230,22 @@ impl Iterator for Walk {
                 }
                 Ok(WalkEvent::File(ent)) => {
                     let ent = DirEntry::new_walkdir(ent, None);
-                    let should_skip = match self.skip_entry(&ent) {
-                        Err(err) => return Some(Err(err)),
-                        Ok(should_skip) => should_skip,
+                    let should_skip = if ent.depth() == 0 {
+                        match self.skip_file_root(&ent) {
+                            Err(err) => return Some(Err(err)),
+                            Ok(should_skip) => should_skip,
+                        }
+                    } else {
+                        match self.skip_entry(&ent) {
+                            Err(err) => return Some(Err(err)),
+                            Ok(should_skip) => should_skip,
+                        }
                     };
                     if should_skip {
                         continue;
+                    }
+                    if let Some(ref mut stats) = self.filter_stats {
+                        stats.add_searched();
                     }
                     return Some(Ok(ent));
                 }
@@ -1717,7 +1760,45 @@ impl<'s> Worker<'s> {
         // If the work is not a directory, then we can just execute the
         // caller's callback immediately and move on.
         if work.is_symlink() || !work.is_dir() {
+            if work.dent.depth() == 0 {
+                // Root files need to be checked for filters since they were
+                // added directly to the work queue without filtering.
+                if let Some(ref stats) = self.filter_stats {
+                    if let Ok(mut stats) = stats.lock() {
+                        stats.add_candidate();
+                        if let Some(kind) = filter_kind_for_entry(&work.ignore, &work.dent) {
+                            stats.add_excluded(kind);
+                            return WalkState::Continue;
+                        }
+                    } else if should_skip_entry(&work.ignore, &work.dent) {
+                        return WalkState::Continue;
+                    }
+                } else if should_skip_entry(&work.ignore, &work.dent) {
+                    return WalkState::Continue;
+                }
+                // Check max_filesize for root files
+                if let Some(max_filesize) = self.max_filesize {
+                    if skip_filesize(max_filesize, work.dent.path(), &work.dent.metadata().ok()) {
+                        return WalkState::Continue;
+                    }
+                }
+                // Check filter predicate for root files
+                if let Some(Filter(predicate)) = &self.filter {
+                    if !predicate(&work.dent) {
+                        return WalkState::Continue;
+                    }
+                }
+            }
             return if should_visit {
+                // Record that this file passed all filters and will be searched.
+                // Note: For non-root files (depth > 0), they've already passed
+                // filtering in generate_work(). For root files (depth == 0),
+                // they just passed filtering above.
+                if let Some(ref stats) = self.filter_stats {
+                    if let Ok(mut stats) = stats.lock() {
+                        stats.add_searched();
+                    }
+                }
                 self.visitor.visit(Ok(work.dent))
             } else {
                 WalkState::Continue
@@ -1839,12 +1920,18 @@ impl<'s> Worker<'s> {
         }
         // N.B. See analogous call in the single-threaded implementation about
         // why it's important for this to come before the checks below.
-        // Record candidate and check filter kind if stats are enabled
+        // Only files (not directories) are counted as candidates for statistics.
+        // Directories still need filter checks to decide whether to descend into them.
+        let is_dir = dent.is_dir();
         if let Some(ref stats) = self.filter_stats {
-            if let Ok(mut stats) = stats.lock() {
-                stats.add_candidate();
-                if let Some(kind) = filter_kind_for_entry(ig, &dent) {
-                    stats.add_excluded(kind);
+            if !is_dir {
+                if let Ok(mut stats) = stats.lock() {
+                    stats.add_candidate();
+                    if let Some(kind) = filter_kind_for_entry(ig, &dent) {
+                        stats.add_excluded(kind);
+                        return WalkState::Continue;
+                    }
+                } else if should_skip_entry(ig, &dent) {
                     return WalkState::Continue;
                 }
             } else if should_skip_entry(ig, &dent) {
