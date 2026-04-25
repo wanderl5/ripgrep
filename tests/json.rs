@@ -449,3 +449,166 @@ rgtest!(r1412_look_behind_match_missing, |dir: Dir, mut cmd: TestCommand| {
     assert_eq!(m.lines, Data::text("bar\n"));
     assert_eq!(m.submatches.len(), 1);
 });
+
+// JSON filter attribution statistics tests
+
+rgtest!(json_filter_stats_glob, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let msgs = json_decode(
+        &cmd.arg("--json")
+            .arg("--stats")
+            .arg("--glob=*.txt")
+            .arg("Sherlock")
+            .stdout(),
+    );
+
+    assert!(msgs.iter().any(|m| matches!(m, Message::Summary(_))));
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.searches, 1);
+            assert_eq!(summary.stats.searched_files, Some(1));
+            assert_eq!(summary.stats.candidates_total, Some(3));
+            assert_eq!(summary.stats.excluded_by_glob, Some(2));
+            assert_eq!(summary.stats.excluded_by_ignore, Some(0));
+            assert_eq!(summary.stats.excluded_by_type, Some(0));
+        }
+    }
+});
+
+rgtest!(json_filter_stats_gitignore, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("ignored.txt", "should be ignored");
+    dir.create(".gitignore", "ignored.txt\n");
+
+    let msgs = json_decode(
+        &cmd.arg("--json")
+            .arg("--stats")
+            .arg("should")
+            .stdout(),
+    );
+
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.candidates_total, Some(2));
+            assert_eq!(summary.stats.excluded_by_ignore, Some(1));
+            assert_eq!(summary.stats.searched_files, Some(1));
+        }
+    }
+});
+
+rgtest!(json_filter_stats_type_filter, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let msgs = json_decode(
+        &cmd.arg("--json")
+            .arg("--stats")
+            .arg("--type=rust")
+            .arg("Sherlock")
+            .stdout(),
+    );
+
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.candidates_total, Some(3));
+            assert_eq!(summary.stats.excluded_by_type, Some(2));
+            assert_eq!(summary.stats.searched_files, Some(1));
+        }
+    }
+});
+
+rgtest!(json_filter_stats_no_stats_flag, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.txt", SHERLOCK);
+
+    let msgs = json_decode(
+        &cmd.arg("--json")
+            .arg("Sherlock")
+            .stdout(),
+    );
+
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.candidates_total, None);
+            assert_eq!(summary.stats.excluded_by_glob, None);
+            assert_eq!(summary.stats.excluded_by_ignore, None);
+            assert_eq!(summary.stats.excluded_by_type, None);
+            assert_eq!(summary.stats.searched_files, None);
+        }
+    }
+});
+
+rgtest!(json_filter_stats_single_threaded, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let msgs = json_decode(
+        &cmd.arg("-j1")
+            .arg("--json")
+            .arg("--stats")
+            .arg("--glob=*.txt")
+            .arg("Sherlock")
+            .stdout(),
+    );
+
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.searches, 1);
+            assert_eq!(summary.stats.searched_files, Some(1));
+            assert_eq!(summary.stats.candidates_total, Some(3));
+            assert_eq!(summary.stats.excluded_by_glob, Some(2));
+        }
+    }
+});
+
+rgtest!(json_filter_stats_parallel, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let msgs = json_decode(
+        &cmd.arg("-j2")
+            .arg("--json")
+            .arg("--stats")
+            .arg("--glob=*.txt")
+            .arg("Sherlock")
+            .stdout(),
+    );
+
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.searches, 1);
+            assert_eq!(summary.stats.searched_files, Some(1));
+            assert_eq!(summary.stats.candidates_total, Some(3));
+            assert_eq!(summary.stats.excluded_by_glob, Some(2));
+        }
+    }
+});
+
+rgtest!(json_filter_stats_multiple_filters, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("ignored.rs", "ignored content");
+    dir.create(".gitignore", "ignored.rs\n");
+
+    let msgs = json_decode(
+        &cmd.arg("--json")
+            .arg("--stats")
+            .arg("--type=rust")
+            .arg("Sherlock")
+            .stdout(),
+    );
+
+    for msg in &msgs {
+        if let Message::Summary(summary) = msg {
+            assert_eq!(summary.stats.candidates_total, Some(2));
+            assert_eq!(summary.stats.excluded_by_ignore, Some(1));
+            assert_eq!(summary.stats.excluded_by_type, Some(0));
+            assert_eq!(summary.stats.searched_files, Some(1));
+        }
+    }
+});

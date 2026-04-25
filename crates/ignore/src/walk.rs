@@ -1106,11 +1106,17 @@ impl Walk {
         // who ensured correct file-type filters were being used could still
         // get unnecessary file access resulting in large downloads.
         
-        // Record candidate and check filter kind if stats are enabled
+        // Only files (not directories) are counted as candidates for statistics.
+        // Directories still need filter checks to decide whether to descend into them.
+        let is_dir = ent.is_dir();
         if let Some(ref mut stats) = self.filter_stats {
-            stats.add_candidate();
-            if let Some(kind) = filter_kind_for_entry(&self.ig, ent) {
-                stats.add_excluded(kind);
+            if !is_dir {
+                stats.add_candidate();
+                if let Some(kind) = filter_kind_for_entry(&self.ig, ent) {
+                    stats.add_excluded(kind);
+                    return Ok(true);
+                }
+            } else if should_skip_entry(&self.ig, ent) {
                 return Ok(true);
             }
         } else if should_skip_entry(&self.ig, ent) {

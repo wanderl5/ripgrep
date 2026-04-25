@@ -483,7 +483,8 @@ fn print_stats<W: Write>(
             && (stats.candidates_total() > 0
                 || stats.excluded_by_glob() > 0
                 || stats.excluded_by_ignore() > 0
-                || stats.excluded_by_type() > 0);
+                || stats.excluded_by_type() > 0
+                || stats.searched_files() > 0);
 
         if filter_stats {
             write!(
@@ -492,28 +493,26 @@ fn print_stats<W: Write>(
 {matches} matches
 {lines} matched lines
 {searches_with_match} files contained matches
-{searches} files searched
+{searched_files} files searched
 {bytes_printed} bytes printed
 {bytes_searched} bytes searched
 {candidates_total} files were candidates
 {excluded_by_glob} files excluded by glob rules
 {excluded_by_ignore} files excluded by ignore rules
 {excluded_by_type} files excluded by file type or searchability
-{searched_files} files entered content search phase
 {search_time:0.6} seconds spent searching
 {process_time:0.6} seconds total
 ",
                 matches = stats.matches(),
                 lines = stats.matched_lines(),
                 searches_with_match = stats.searches_with_match(),
-                searches = stats.searches(),
+                searched_files = stats.searched_files(),
                 bytes_printed = stats.bytes_printed(),
                 bytes_searched = stats.bytes_searched(),
                 candidates_total = stats.candidates_total(),
                 excluded_by_glob = stats.excluded_by_glob(),
                 excluded_by_ignore = stats.excluded_by_ignore(),
                 excluded_by_type = stats.excluded_by_type(),
-                searched_files = stats.searched_files(),
                 search_time = stats.elapsed().as_secs_f64(),
                 process_time = elapsed.as_secs_f64(),
             )
