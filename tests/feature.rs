@@ -1172,3 +1172,180 @@ rgtest!(stop_on_nonmatch, |dir: Dir, mut cmd: TestCommand| {
     cmd.args(&["--stop-on-nonmatch", "[235]"]);
     eqnice!("test:line2\ntest:line3\n", cmd.stdout());
 });
+
+// Filter attribution statistics tests
+// Tests for --stats with filter attribution
+
+rgtest!(
+    filter_stats_glob_single_threaded,
+    |dir: Dir, mut cmd: TestCommand| {
+        dir.create("sherlock.rs", SHERLOCK);
+        dir.create("sherlock.txt", SHERLOCK);
+        dir.create("sherlock.md", SHERLOCK);
+
+        let lines = cmd
+            .arg("-j1")
+            .arg("--stats")
+            .arg("--glob=*.txt")
+            .arg("Sherlock")
+            .stdout();
+        assert!(lines.contains("Sherlock"));
+        assert!(lines.contains("3 files were candidates"));
+        assert!(lines.contains("2 files excluded by glob rules"));
+        assert!(lines.contains("1 files searched"));
+    }
+);
+
+rgtest!(filter_stats_glob_parallel, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let lines = cmd
+        .arg("-j2")
+        .arg("--stats")
+        .arg("--glob=*.txt")
+        .arg("Sherlock")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("3 files were candidates"));
+    assert!(lines.contains("2 files excluded by glob rules"));
+    assert!(lines.contains("1 files searched"));
+});
+
+rgtest!(filter_stats_iglob, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("Sherlock.RS", SHERLOCK);
+    dir.create("sherlock.TXT", SHERLOCK);
+    dir.create("SHERLOCK.md", SHERLOCK);
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("--iglob=*.rs")
+        .arg("--iglob=*.txt")
+        .arg("Sherlock")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("3 files were candidates"));
+    assert!(lines.contains("1 files excluded by glob rules"));
+    assert!(lines.contains("2 files searched"));
+});
+
+rgtest!(filter_stats_gitignore, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("ignored.txt", "should be ignored");
+    dir.create(".gitignore", "ignored.txt\n");
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("should")
+        .stdout();
+    assert!(lines.contains("2 files were candidates"));
+    assert!(lines.contains("1 files excluded by ignore rules"));
+    assert!(!lines.contains("should be ignored"));
+});
+
+rgtest!(filter_stats_dotignore, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("ignored.txt", "should be ignored");
+    dir.create(".ignore", "ignored.txt\n");
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("should")
+        .stdout();
+    assert!(lines.contains("2 files were candidates"));
+    assert!(lines.contains("1 files excluded by ignore rules"));
+    assert!(!lines.contains("should be ignored"));
+});
+
+rgtest!(filter_stats_type_filter, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("--type=rust")
+        .arg("Sherlock")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("3 files were candidates"));
+    assert!(lines.contains("2 files excluded by file type or searchability"));
+    assert!(lines.contains("1 files searched"));
+});
+
+rgtest!(filter_stats_type_not_filter, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("sherlock.md", SHERLOCK);
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("--type-not=markdown")
+        .arg("Sherlock")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("3 files were candidates"));
+    assert!(lines.contains("1 files excluded by file type or searchability"));
+    assert!(lines.contains("2 files searched"));
+});
+
+rgtest!(filter_stats_hidden_files, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create(".hidden.txt", "hidden content");
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("content")
+        .stdout();
+    assert!(lines.contains("2 files were candidates"));
+    assert!(lines.contains("1 files excluded by file type or searchability"));
+    assert!(!lines.contains("hidden content"));
+});
+
+rgtest!(filter_stats_no_exclusions, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock1.txt", SHERLOCK);
+    dir.create("sherlock2.txt", SHERLOCK);
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("Sherlock")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("2 files were candidates"));
+    assert!(lines.contains("0 files excluded by glob rules"));
+    assert!(lines.contains("0 files excluded by ignore rules"));
+    assert!(lines.contains("0 files excluded by file type or searchability"));
+    assert!(lines.contains("2 files searched"));
+});
+
+rgtest!(filter_stats_root_file, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.txt", SHERLOCK);
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("Sherlock")
+        .arg("sherlock.txt")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("1 files were candidates"));
+    assert!(lines.contains("1 files searched"));
+});
+
+rgtest!(filter_stats_multiple_filters, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("sherlock.rs", SHERLOCK);
+    dir.create("sherlock.txt", SHERLOCK);
+    dir.create("ignored.rs", "ignored content");
+    dir.create(".gitignore", "ignored.rs\n");
+
+    let lines = cmd
+        .arg("--stats")
+        .arg("--type=rust")
+        .arg("Sherlock")
+        .stdout();
+    assert!(lines.contains("Sherlock"));
+    assert!(lines.contains("2 files were candidates"));
+    assert!(lines.contains("1 files excluded by ignore rules"));
+    assert!(lines.contains("0 files excluded by file type or searchability"));
+    assert!(lines.contains("1 files searched"));
+});

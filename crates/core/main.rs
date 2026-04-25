@@ -107,15 +107,29 @@ fn run(result: crate::flags::ParseResult<HiArgs>) -> anyhow::Result<ExitCode> {
 fn search(args: &HiArgs, mode: SearchMode) -> anyhow::Result<bool> {
     let started_at = std::time::Instant::now();
     let haystack_builder = args.haystack_builder();
-    let unsorted = args
-        .walk_builder()?
-        .build()
-        .filter_map(|result| haystack_builder.build_from_result(result));
-    let haystacks = args.sort(unsorted);
+    let mut walk_builder = args.walk_builder()?;
+    let stats_enabled = args.stats().is_some();
+    if stats_enabled {
+        walk_builder.filter_stats(true);
+    }
+    let mut walk = walk_builder.build();
+
+    let mut haystacks_vec = Vec::new();
+    for result in &mut walk {
+        if let Some(haystack) = haystack_builder.build_from_result(result) {
+            haystacks_vec.push(haystack);
+        }
+    }
+
+    let filter_stats = walk.into_filter_stats();
+    let haystacks = args.sort(haystacks_vec.into_iter());
 
     let mut matched = false;
     let mut searched = false;
     let mut stats = args.stats();
+    if let (Some(ref mut stats), Some(fs)) = (&mut stats, filter_stats) {
+        stats.set_filter_stats(fs);
+    }
     let mut searcher = args.search_worker(
         args.matcher()?,
         args.searcher()?,
@@ -143,7 +157,7 @@ fn search(args: &HiArgs, mode: SearchMode) -> anyhow::Result<bool> {
     if args.has_implicit_path() && !searched {
         eprint_nothing_searched();
     }
-    if let Some(ref stats) = stats {
+    if let Some(ref mut stats) = stats {
         let wtr = searcher.printer().get_mut();
         let _ = print_stats(mode, stats, started_at, wtr);
     }
@@ -172,50 +186,60 @@ fn search_parallel(args: &HiArgs, mode: SearchMode) -> anyhow::Result<bool> {
         args.searcher()?,
         args.printer(mode, bufwtr.buffer()),
     )?;
-    args.walk_builder()?.build_parallel().run(|| {
-        let bufwtr = &bufwtr;
-        let stats = &stats;
-        let matched = &matched;
-        let searched = &searched;
-        let haystack_builder = &haystack_builder;
-        let mut searcher = searcher.clone();
+    let filter_stats = {
+        let mut walk_builder = args.walk_builder()?;
+        if stats.is_some() {
+            walk_builder.filter_stats(true);
+        }
+        walk_builder.build_parallel().run(|| {
+            let bufwtr = &bufwtr;
+            let stats = &stats;
+            let matched = &matched;
+            let searched = &searched;
+            let haystack_builder = &haystack_builder;
+            let mut searcher = searcher.clone();
 
-        Box::new(move |result| {
-            let haystack = match haystack_builder.build_from_result(result) {
-                Some(haystack) => haystack,
-                None => return WalkState::Continue,
-            };
-            searched.store(true, Ordering::SeqCst);
-            searcher.printer().get_mut().clear();
-            let search_result = match searcher.search(&haystack) {
-                Ok(search_result) => search_result,
-                Err(err) => {
+            Box::new(move |result| {
+                let haystack = match haystack_builder.build_from_result(result) {
+                    Some(haystack) => haystack,
+                    None => return WalkState::Continue,
+                };
+                searched.store(true, Ordering::SeqCst);
+                searcher.printer().get_mut().clear();
+                let search_result = match searcher.search(&haystack) {
+                    Ok(search_result) => search_result,
+                    Err(err) => {
+                        err_message!("{}: {}", haystack.path().display(), err);
+                        return WalkState::Continue;
+                    }
+                };
+                if search_result.has_match() {
+                    matched.store(true, Ordering::SeqCst);
+                }
+                if let Some(ref locked_stats) = *stats {
+                    let mut stats = locked_stats.lock().unwrap();
+                    *stats += search_result.stats().unwrap();
+                }
+                if let Err(err) = bufwtr.print(searcher.printer().get_mut()) {
+                    // A broken pipe means graceful termination.
+                    if err.kind() == std::io::ErrorKind::BrokenPipe {
+                        return WalkState::Quit;
+                    }
+                    // Otherwise, we continue on our merry way.
                     err_message!("{}: {}", haystack.path().display(), err);
-                    return WalkState::Continue;
                 }
-            };
-            if search_result.has_match() {
-                matched.store(true, Ordering::SeqCst);
-            }
-            if let Some(ref locked_stats) = *stats {
-                let mut stats = locked_stats.lock().unwrap();
-                *stats += search_result.stats().unwrap();
-            }
-            if let Err(err) = bufwtr.print(searcher.printer().get_mut()) {
-                // A broken pipe means graceful termination.
-                if err.kind() == std::io::ErrorKind::BrokenPipe {
-                    return WalkState::Quit;
+                if matched.load(Ordering::SeqCst) && args.quit_after_match() {
+                    WalkState::Quit
+                } else {
+                    WalkState::Continue
                 }
-                // Otherwise, we continue on our merry way.
-                err_message!("{}: {}", haystack.path().display(), err);
-            }
-            if matched.load(Ordering::SeqCst) && args.quit_after_match() {
-                WalkState::Quit
-            } else {
-                WalkState::Continue
-            }
+            })
         })
-    });
+    };
+    if let (Some(ref locked_stats), Some(fs)) = (&stats, filter_stats) {
+        let mut stats = locked_stats.lock().unwrap();
+        stats.set_filter_stats(fs);
+    }
     if args.has_implicit_path() && !searched.load(Ordering::SeqCst) {
         eprint_nothing_searched();
     }
@@ -439,9 +463,6 @@ fn print_stats<W: Write>(
 ) -> std::io::Result<()> {
     let elapsed = std::time::Instant::now().duration_since(started);
     if matches!(mode, SearchMode::JSON) {
-        // We specifically match the format laid out by the JSON printer in
-        // the grep-printer crate. We simply "extend" it with the 'summary'
-        // message type.
         serde_json::to_writer(
             &mut wtr,
             &serde_json::json!({
@@ -458,9 +479,47 @@ fn print_stats<W: Write>(
         )?;
         write!(wtr, "\n")
     } else {
-        write!(
-            wtr,
-            "
+        let filter_stats = stats.filter_stats().is_some()
+            && (stats.candidates_total() > 0
+                || stats.excluded_by_glob() > 0
+                || stats.excluded_by_ignore() > 0
+                || stats.excluded_by_type() > 0
+                || stats.searched_files() > 0);
+
+        if filter_stats {
+            write!(
+                wtr,
+                "
+{matches} matches
+{lines} matched lines
+{searches_with_match} files contained matches
+{searched_files} files searched
+{bytes_printed} bytes printed
+{bytes_searched} bytes searched
+{candidates_total} files were candidates
+{excluded_by_glob} files excluded by glob rules
+{excluded_by_ignore} files excluded by ignore rules
+{excluded_by_type} files excluded by file type or searchability
+{search_time:0.6} seconds spent searching
+{process_time:0.6} seconds total
+",
+                matches = stats.matches(),
+                lines = stats.matched_lines(),
+                searches_with_match = stats.searches_with_match(),
+                searched_files = stats.searched_files(),
+                bytes_printed = stats.bytes_printed(),
+                bytes_searched = stats.bytes_searched(),
+                candidates_total = stats.candidates_total(),
+                excluded_by_glob = stats.excluded_by_glob(),
+                excluded_by_ignore = stats.excluded_by_ignore(),
+                excluded_by_type = stats.excluded_by_type(),
+                search_time = stats.elapsed().as_secs_f64(),
+                process_time = elapsed.as_secs_f64(),
+            )
+        } else {
+            write!(
+                wtr,
+                "
 {matches} matches
 {lines} matched lines
 {searches_with_match} files contained matches
@@ -470,14 +529,15 @@ fn print_stats<W: Write>(
 {search_time:0.6} seconds spent searching
 {process_time:0.6} seconds total
 ",
-            matches = stats.matches(),
-            lines = stats.matched_lines(),
-            searches_with_match = stats.searches_with_match(),
-            searches = stats.searches(),
-            bytes_printed = stats.bytes_printed(),
-            bytes_searched = stats.bytes_searched(),
-            search_time = stats.elapsed().as_secs_f64(),
-            process_time = elapsed.as_secs_f64(),
-        )
+                matches = stats.matches(),
+                lines = stats.matched_lines(),
+                searches_with_match = stats.searches_with_match(),
+                searches = stats.searches(),
+                bytes_printed = stats.bytes_printed(),
+                bytes_searched = stats.bytes_searched(),
+                search_time = stats.elapsed().as_secs_f64(),
+                process_time = elapsed.as_secs_f64(),
+            )
+        }
     }
 }

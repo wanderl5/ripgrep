@@ -53,6 +53,78 @@ pub use crate::walk::{
     WalkParallel, WalkState,
 };
 
+/// The type of filter that caused a path to be ignored.
+///
+/// This is used for tracking filter attribution statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterKind {
+    /// The path was ignored by a glob override (--glob/--iglob).
+    Override,
+    /// The path was ignored by an ignore file (.gitignore, .ignore, .rgignore, etc.).
+    Ignore,
+    /// The path was ignored by a file type filter (--type, --type-not).
+    Types,
+    /// The path was ignored because it is a hidden file.
+    Hidden,
+}
+
+/// Filter attribution statistics collected during directory traversal.
+///
+/// These statistics track how many files were considered and how many were
+/// excluded by each type of filter. This is useful for debugging filter rules
+/// and optimizing search scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct FilterStats {
+    /// The total number of candidate files encountered before any filtering.
+    /// This includes files that would be searched if no filters were applied.
+    pub candidates_total: u64,
+    /// The number of files excluded by glob overrides (--glob/--iglob).
+    pub excluded_by_glob: u64,
+    /// The number of files excluded by ignore files (.gitignore, .ignore, .rgignore, etc.).
+    pub excluded_by_ignore: u64,
+    /// The number of files excluded by type constraints or other searchability
+    /// filters (e.g., --type, --type-not, hidden files, binary detection).
+    pub excluded_by_type: u64,
+    /// The number of files that passed all filters and entered the content search phase.
+    pub searched_files: u64,
+}
+
+impl FilterStats {
+    /// Create a new empty set of filter statistics.
+    pub fn new() -> FilterStats {
+        FilterStats::default()
+    }
+
+    /// Record a candidate file.
+    pub fn add_candidate(&mut self) {
+        self.candidates_total += 1;
+    }
+
+    /// Record an exclusion by the given filter kind.
+    pub fn add_excluded(&mut self, kind: FilterKind) {
+        match kind {
+            FilterKind::Override => self.excluded_by_glob += 1,
+            FilterKind::Ignore => self.excluded_by_ignore += 1,
+            FilterKind::Types | FilterKind::Hidden => self.excluded_by_type += 1,
+        }
+    }
+
+    /// Record a file that passed all filters and will be searched.
+    pub fn add_searched(&mut self) {
+        self.searched_files += 1;
+    }
+
+    /// Merge another set of filter statistics into this one.
+    pub fn merge(&mut self, other: &FilterStats) {
+        self.candidates_total += other.candidates_total;
+        self.excluded_by_glob += other.excluded_by_glob;
+        self.excluded_by_ignore += other.excluded_by_ignore;
+        self.excluded_by_type += other.excluded_by_type;
+        self.searched_files += other.searched_files;
+    }
+}
+
 mod default_types;
 mod dir;
 pub mod gitignore;
