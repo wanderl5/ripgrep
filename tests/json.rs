@@ -133,6 +133,16 @@ struct Stats {
     bytes_printed: u64,
     matched_lines: u64,
     matches: u64,
+    #[serde(default)]
+    candidates_total: Option<u64>,
+    #[serde(default)]
+    excluded_by_glob: Option<u64>,
+    #[serde(default)]
+    excluded_by_ignore: Option<u64>,
+    #[serde(default)]
+    excluded_by_type: Option<u64>,
+    #[serde(default)]
+    searched_files: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

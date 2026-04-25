@@ -4,6 +4,7 @@ use std::{
 };
 
 use crate::util::NiceDuration;
+pub use ignore::FilterStats;
 
 /// Summary statistics produced at the end of a search.
 ///
@@ -18,6 +19,7 @@ pub struct Stats {
     bytes_printed: u64,
     matched_lines: u64,
     matches: u64,
+    filter_stats: Option<FilterStats>,
 }
 
 impl Stats {
@@ -102,6 +104,55 @@ impl Stats {
     pub fn add_matches(&mut self, n: u64) {
         self.matches += n;
     }
+
+    /// Set the filter attribution statistics.
+    ///
+    /// These statistics track how many files were considered and how many were
+    /// excluded by each type of filter.
+    pub fn set_filter_stats(&mut self, stats: FilterStats) {
+        self.filter_stats = Some(stats);
+    }
+
+    /// Get the filter attribution statistics, if available.
+    pub fn filter_stats(&self) -> Option<&FilterStats> {
+        self.filter_stats.as_ref()
+    }
+
+    /// The total number of candidate files encountered before any filtering.
+    ///
+    /// Returns `0` if filter statistics were not collected.
+    pub fn candidates_total(&self) -> u64 {
+        self.filter_stats.as_ref().map_or(0, |s| s.candidates_total)
+    }
+
+    /// The number of files excluded by glob overrides (--glob/--iglob).
+    ///
+    /// Returns `0` if filter statistics were not collected.
+    pub fn excluded_by_glob(&self) -> u64 {
+        self.filter_stats.as_ref().map_or(0, |s| s.excluded_by_glob)
+    }
+
+    /// The number of files excluded by ignore files (.gitignore, .ignore, .rgignore, etc.).
+    ///
+    /// Returns `0` if filter statistics were not collected.
+    pub fn excluded_by_ignore(&self) -> u64 {
+        self.filter_stats.as_ref().map_or(0, |s| s.excluded_by_ignore)
+    }
+
+    /// The number of files excluded by type constraints or other searchability
+    /// filters (e.g., --type, --type-not, hidden files).
+    ///
+    /// Returns `0` if filter statistics were not collected.
+    pub fn excluded_by_type(&self) -> u64 {
+        self.filter_stats.as_ref().map_or(0, |s| s.excluded_by_type)
+    }
+
+    /// The number of files that passed all filters and entered the content search phase.
+    ///
+    /// Returns `0` if filter statistics were not collected.
+    pub fn searched_files(&self) -> u64 {
+        self.filter_stats.as_ref().map_or(0, |s| s.searched_files)
+    }
 }
 
 impl Add for Stats {
@@ -116,6 +167,15 @@ impl<'a> Add<&'a Stats> for Stats {
     type Output = Stats;
 
     fn add(self, rhs: &'a Stats) -> Stats {
+        let filter_stats = match (self.filter_stats, &rhs.filter_stats) {
+            (Some(mut s), Some(r)) => {
+                s.merge(r);
+                Some(s)
+            }
+            (Some(s), None) => Some(s),
+            (None, Some(r)) => Some(r.clone()),
+            (None, None) => None,
+        };
         Stats {
             elapsed: NiceDuration(self.elapsed.0 + rhs.elapsed.0),
             searches: self.searches + rhs.searches,
@@ -125,6 +185,7 @@ impl<'a> Add<&'a Stats> for Stats {
             bytes_printed: self.bytes_printed + rhs.bytes_printed,
             matched_lines: self.matched_lines + rhs.matched_lines,
             matches: self.matches + rhs.matches,
+            filter_stats,
         }
     }
 }
@@ -144,6 +205,11 @@ impl<'a> AddAssign<&'a Stats> for Stats {
         self.bytes_printed += rhs.bytes_printed;
         self.matched_lines += rhs.matched_lines;
         self.matches += rhs.matches;
+        match (&mut self.filter_stats, &rhs.filter_stats) {
+            (Some(s), Some(r)) => s.merge(r),
+            (None, Some(r)) => self.filter_stats = Some(r.clone()),
+            _ => {}
+        }
     }
 }
 
@@ -155,7 +221,8 @@ impl serde::Serialize for Stats {
     ) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
-        let mut state = s.serialize_struct("Stats", 7)?;
+        let num_fields = if self.filter_stats.is_some() { 12 } else { 7 };
+        let mut state = s.serialize_struct("Stats", num_fields)?;
         state.serialize_field("elapsed", &self.elapsed)?;
         state.serialize_field("searches", &self.searches)?;
         state.serialize_field(
@@ -166,6 +233,13 @@ impl serde::Serialize for Stats {
         state.serialize_field("bytes_printed", &self.bytes_printed)?;
         state.serialize_field("matched_lines", &self.matched_lines)?;
         state.serialize_field("matches", &self.matches)?;
+        if let Some(ref fs) = self.filter_stats {
+            state.serialize_field("candidates_total", &fs.candidates_total)?;
+            state.serialize_field("excluded_by_glob", &fs.excluded_by_glob)?;
+            state.serialize_field("excluded_by_ignore", &fs.excluded_by_ignore)?;
+            state.serialize_field("excluded_by_type", &fs.excluded_by_type)?;
+            state.serialize_field("searched_files", &fs.searched_files)?;
+        }
         state.end()
     }
 }
