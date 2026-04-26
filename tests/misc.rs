@@ -239,6 +239,73 @@ cigar
     eqnice!(expected, cmd.stdout());
 });
 
+rgtest!(replace_escape_newline, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "hello");
+    cmd.args(&["-n", "--no-filename", "-r", r"hello\nworld", "hello", "file"]);
+
+    let expected = "1:hello
+world
+";
+    eqnice!(expected, cmd.stdout());
+});
+
+rgtest!(replace_escape_tab, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "hello");
+    cmd.args(&["-n", "--no-filename", "-r", r"hello\tworld", "hello", "file"]);
+
+    let expected = "1:hello\tworld\n";
+    eqnice!(expected, cmd.stdout());
+});
+
+rgtest!(replace_escape_backslash, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "hello");
+    cmd.args(&["-n", "--no-filename", "-r", r"hello\\world", "hello", "file"]);
+
+    let expected = "1:hello\\world\n";
+    eqnice!(expected, cmd.stdout());
+});
+
+rgtest!(replace_escape_null, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "hello");
+    cmd.args(&["-n", "--no-filename", "-r", r"hello\0world", "hello", "file"]);
+
+    let expected = "1:hello\x00world\n";
+    eqnice!(expected, cmd.stdout());
+});
+
+rgtest!(replace_escape_hex, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "hello");
+    cmd.args(&["-n", "--no-filename", "-r", r"\x48\x65\x6c\x6c\x6f", "hello", "file"]);
+
+    let expected = "1:Hello\n";
+    eqnice!(expected, cmd.stdout());
+});
+
+rgtest!(replace_escape_unknown, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "hello");
+    cmd.args(&["-n", "--no-filename", "-r", r"hello\aworld", "hello", "file"]);
+
+    let expected = "1:hello\\aworld\n";
+    eqnice!(expected, cmd.stdout());
+});
+
+rgtest!(replace_escape_capture_group, |dir: Dir, mut cmd: TestCommand| {
+    dir.create("file", "foo bar baz");
+    cmd.args(&[
+        "-n",
+        "--no-filename",
+        "-r",
+        r"$1\n$2",
+        r"(\w+) (\w+)",
+        "file",
+    ]);
+
+    let expected = "1:foo
+bar baz
+";
+    eqnice!(expected, cmd.stdout());
+});
+
 rgtest!(file_types, |dir: Dir, mut cmd: TestCommand| {
     dir.create("sherlock", SHERLOCK);
     dir.create("file.py", "Sherlock");

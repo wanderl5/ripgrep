@@ -6020,6 +6020,11 @@ expanded shell variables which will most likely be empty.
 .sp
 To write a literal \fB$\fP, use \fB$$\fP.
 .sp
+Escape sequences like \fB\\n\fP, \fB\\t\fP, \fB\\\\\fP and \fB\\x7F\fP are
+supported in the replacement string. For example, \fB--replace 'foo\\nbar'\fP
+will replace each match with \fBfoo\fP followed by a newline followed by
+\fBbar\fP.
+.sp
 Note that the replacement by default replaces each match, and not the entire
 line. To replace the entire line, you should match the entire line.
 .sp
@@ -6028,7 +6033,14 @@ This flag can be used with the \flag{only-matching} flag.
     }
 
     fn update(&self, v: FlagValue, args: &mut LowArgs) -> anyhow::Result<()> {
-        args.replace = Some(convert::string(v.unwrap_value())?.into());
+        let os = v.unwrap_value();
+        let Some(string) = os.to_str() else {
+            anyhow::bail!(
+                "replacement must be valid UTF-8 (use escape sequences \
+                 to provide a replacement that is not valid UTF-8)"
+            )
+        };
+        args.replace = Some(Vec::unescape_bytes(string).into());
         Ok(())
     }
 }
@@ -6055,6 +6067,35 @@ fn test_replace() {
 
     let args = parse_low_raw(["-r", "foo", "-r", ""]).unwrap();
     assert_eq!(Some(BString::from("")), args.replace);
+
+    let args = parse_low_raw(["-r", r"foo\nbar"]).unwrap();
+    assert_eq!(Some(BString::from("foo\nbar")), args.replace);
+
+    let args = parse_low_raw(["-r", r"foo\tbar"]).unwrap();
+    assert_eq!(Some(BString::from("foo\tbar")), args.replace);
+
+    let args = parse_low_raw(["-r", r"foo\\bar"]).unwrap();
+    assert_eq!(Some(BString::from("foo\\bar")), args.replace);
+
+    let args = parse_low_raw(["-r", r"foo\0bar"]).unwrap();
+    assert_eq!(Some(BString::from("foo\x00bar")), args.replace);
+
+    let args = parse_low_raw(["-r", r"\x41"]).unwrap();
+    assert_eq!(Some(BString::from("A")), args.replace);
+
+    let args = parse_low_raw(["-r", r"\xGG"]).unwrap();
+    assert_eq!(Some(BString::from(r"\xGG")), args.replace);
+
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let result = parse_low_raw([
+            OsStr::from_bytes(b"-r"),
+            OsStr::from_bytes(&[0xFF]),
+        ]);
+        assert!(result.is_err(), "{result:?}");
+    }
 }
 
 /// -z/--search-zip
