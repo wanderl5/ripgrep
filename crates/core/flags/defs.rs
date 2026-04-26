@@ -6020,10 +6020,10 @@ expanded shell variables which will most likely be empty.
 .sp
 To write a literal \fB$\fP, use \fB$$\fP.
 .sp
-Escape sequences like \fB\\n\fP, \fB\\t\fP, \fB\\\\\fP and \fB\\x7F\fP are
-supported in the replacement string. For example, \fB--replace 'foo\\nbar'\fP
+Escape sequences like \fB\\n\fP, \fB\\t\fP, \fB\\\\\fP, \fB\\0\fP and \fB\\x7F\fP
+are supported in the replacement string. For example, \fB--replace 'foo\\nbar'\fP
 will replace each match with \fBfoo\fP followed by a newline followed by
-\fBbar\fP.
+\fBbar\fP. \fB\\0\fP is interpreted as a NUL byte.
 .sp
 Note that the replacement by default replaces each match, and not the entire
 line. To replace the entire line, you should match the entire line.
